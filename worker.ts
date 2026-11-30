@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { bodyLimit } from 'hono/body-limit';
 import { createSupabaseClient, type SupabaseEnv } from './src/lib/supabase-server';
 
 type Env = {
@@ -13,8 +14,13 @@ type Env = {
 };
 
 const app = new Hono<Env>();
+const MAX_API_BODY_BYTES = 8 * 1024 * 1024;
 
 async function readJson<T = any>(c: any): Promise<T> {
+  const contentLength = Number(c.req.header('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_API_BODY_BYTES) {
+    throw new Error('Request body exceeds the configured limit');
+  }
   return c.req.json() as Promise<T>;
 }
 const RATE_LIMITS = {
@@ -23,6 +29,7 @@ const RATE_LIMITS = {
   mediaRegister: { limit: 10, windowSeconds: 3600 },
   profileMedia: { limit: 30, windowSeconds: 3600 },
   leaderMedia: { limit: 30, windowSeconds: 3600 },
+  videoStream: { limit: 180, windowSeconds: 60 },
   leaders: { limit: 30, windowSeconds: 60 },
 };
 
@@ -69,6 +76,10 @@ app.use(
     credentials: true,
   }),
 );
+app.use('/api/*', bodyLimit({
+  maxSize: MAX_API_BODY_BYTES,
+  onError: (c) => c.json({ error: 'Request body is too large', code: 'payload_too_large' }, 413),
+}));
 app.use('*', async (c, next) => {
   await next();
 
@@ -1006,13 +1017,11 @@ function isValidLeaderPhoto(value: unknown, isLegacyBase64Allowed = true): boole
 
 async function signLeaderMediaValue(supabase: any, value: unknown): Promise<string> {
   if (typeof value !== 'string' || !isSafeLeaderMediaPath(value)) return typeof value === 'string' ? value : '';
-  // Best option: leader-media is public, use public URL (always works, even without bucket created yet it returns URL). Fallback to signed URL.
   try {
-    const { data } = supabase.storage.from('leader-media').getPublicUrl(value);
-    if (data?.publicUrl) return data.publicUrl;
+    const { data, error } = await supabase.storage.from('leader-media').createSignedUrl(value, 900);
+    if (!error && data?.signedUrl) return data.signedUrl;
   } catch {}
-  const { data } = await supabase.storage.from('leader-media').createSignedUrl(value, 3600);
-  return data?.signedUrl || value;
+  return '';
 }
 
 async function hydrateLeaders(supabase: any, leaders: any[]): Promise<any[]> {
@@ -1336,13 +1345,22 @@ app.post('/api/videos/register', authenticateUser, async (c) => {
   }
 });
 
-// Video stream - concatenate parts from Supabase Storage on-the-fly
+// Stream private Supabase Storage objects without buffering whole files in Worker memory.
 app.get('/api/videos/stream/:id', authenticateUser, async (c) => {
   try {
     const supabase = createSupabaseClient(c.env);
+    const limited = await enforceRateLimit(
+      supabase,
+      c,
+      'video-stream',
+      RATE_LIMITS.videoStream.limit,
+      RATE_LIMITS.videoStream.windowSeconds,
+    );
+    if (limited) return limited;
+
     const { data: video, error } = await supabase
       .from('videos')
-      .select('*')
+      .select('id,storage_path,size_bytes,mime_type')
       .eq('id', c.req.param('id'))
       .eq('status', 'ready')
       .single();
@@ -1356,79 +1374,109 @@ app.get('/api/videos/stream/:id', authenticateUser, async (c) => {
       parts = [video.storage_path];
     }
 
-    const totalSize = video.size_bytes || 0;
-    const contentType = video.mime_type || 'video/mp4';
+    const totalSize = Number(video.size_bytes || 0);
+    if (!Number.isSafeInteger(totalSize) || totalSize <= 0 || totalSize > MAX_MEDIA_BYTES) {
+      return c.json({ error: 'Media file size is invalid' }, 404);
+    }
+    if (
+      !Array.isArray(parts) ||
+      parts.length < 1 ||
+      parts.length > 50 ||
+      parts.some((part) => typeof part !== 'string' || !(isSafeStoragePath(part, 'photo') || isSafeStoragePath(part, 'video')))
+    ) {
+      return c.json({ error: 'Media file not found' }, 404);
+    }
+
+    const contentType = ALLOWED_MEDIA_TYPES.has(video.mime_type) ? video.mime_type : 'application/octet-stream';
+    const range = c.req.header('Range');
 
     if (parts.length === 1) {
-      const { data: blob, error: downloadError } = await supabase.storage.from('media').download(parts[0]);
-      if (downloadError || !blob) return c.json({ error: 'Media file not found' }, 404);
-      return new Response(blob, { status: 200, headers: { 'Content-Type': contentType, 'Content-Length': String(blob.size), 'Cache-Control': 'private, no-store' } });
-    }
+      const { data: signed, error: signError } = await supabase.storage.from('media').createSignedUrl(parts[0], 300);
+      if (signError || !signed?.signedUrl) return c.json({ error: 'Media file not found' }, 404);
 
-    const range = c.req.header('Range');
-    if (range) {
-      const match = range.match(/bytes=(\d+)-(\d*)/);
-      if (!match) return c.json({ error: 'Range Not Satisfiable' }, 416);
-      const start = parseInt(match[1], 10);
-      const end = match[2] ? parseInt(match[2], 10) : totalSize - 1;
-      const chunkSize = end - start + 1;
-      if (start >= totalSize || end >= totalSize) {
-        return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${totalSize}` } });
+      const upstream = await fetch(signed.signedUrl, {
+        headers: range ? { Range: range } : undefined,
+      });
+      if (upstream.status === 404) return c.json({ error: 'Media file not found' }, 404);
+      if (!upstream.ok && upstream.status !== 206 && upstream.status !== 416) {
+        return c.json({ error: 'Unable to stream media' }, 502);
       }
 
-      const body = new ReadableStream({
-        async start(controller) {
-          let byteOffset = 0;
-          let bytesRemaining = chunkSize;
-          for (const part of parts) {
-            if (bytesRemaining <= 0) break;
-            const { data: partBlob, error: partError } = await supabase.storage.from('media').download(part);
-            if (partError || !partBlob) break;
-            const partBuf = await partBlob.arrayBuffer();
-            const partSize = partBuf.byteLength;
-            const partEnd = byteOffset + partSize;
-            if (partEnd > start && byteOffset <= end) {
-              const sliceStart = Math.max(0, start - byteOffset);
-              const sliceEnd = Math.min(partSize, end - byteOffset + 1);
-              controller.enqueue(new Uint8Array(partBuf.slice(sliceStart, sliceEnd)));
-              bytesRemaining -= (sliceEnd - sliceStart);
-            }
-            byteOffset += partSize;
-          }
-          controller.close();
-        },
+      const headers = new Headers({
+        'Content-Type': contentType,
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
       });
+      for (const name of ['Content-Length', 'Content-Range', 'Accept-Ranges']) {
+        const value = upstream.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new Response(upstream.body, { status: upstream.status, headers });
+    }
 
-      return new Response(body, {
-        status: 206,
-        headers: {
-          'Content-Type': contentType,
-          'Content-Length': String(chunkSize),
-          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-          'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-cache',
-        },
+    if (range) {
+      return new Response(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${totalSize}`, 'Cache-Control': 'private, no-store' },
       });
     }
 
-    const body = new ReadableStream({
-      async start(controller) {
-        for (const part of parts) {
-          const { data: partBlob, error: partError } = await supabase.storage.from('media').download(part);
-          if (partError || !partBlob) break;
-          const partBuf = await partBlob.arrayBuffer();
-          controller.enqueue(new Uint8Array(partBuf));
+    let partIndex = 0;
+    let currentReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let totalSent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          while (true) {
+            if (!currentReader) {
+              if (partIndex >= parts.length) {
+                if (totalSent !== totalSize) {
+                  controller.error(new Error('Stored media length did not match its registration'));
+                } else {
+                  controller.close();
+                }
+                return;
+              }
+
+              const { data: signed, error: signError } = await supabase.storage.from('media').createSignedUrl(parts[partIndex], 300);
+              if (signError || !signed?.signedUrl) throw new Error('Unable to sign media part');
+              const upstream = await fetch(signed.signedUrl);
+              if (!upstream.ok || !upstream.body) throw new Error('Unable to read media part');
+              currentReader = upstream.body.getReader();
+              partIndex += 1;
+            }
+
+            const { done, value } = await currentReader.read();
+            if (done) {
+              currentReader.releaseLock();
+              currentReader = null;
+              continue;
+            }
+
+            totalSent += value.byteLength;
+            if (totalSent > totalSize || totalSent > MAX_MEDIA_BYTES) {
+              await currentReader.cancel();
+              controller.error(new Error('Stored media exceeded its registered size'));
+              return;
+            }
+            controller.enqueue(value);
+            return;
+          }
+        } catch (error) {
+          controller.error(error);
         }
-        controller.close();
+      },
+      async cancel(reason) {
+        if (currentReader) await currentReader.cancel(reason);
       },
     });
 
     return new Response(body, {
       headers: {
         'Content-Type': contentType,
-        'Content-Length': String(totalSize),
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache',
+        'Accept-Ranges': 'none',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   } catch {

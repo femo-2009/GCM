@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   ShieldAlert,
@@ -23,9 +23,10 @@ interface AuthProps {
   onAuthSuccess: (user: User) => void;
   passwordRecovery?: boolean;
   onPasswordRecoveryComplete?: () => void;
+  restoredUser?: User | null;
 }
 
-export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = false, onPasswordRecoveryComplete }: AuthProps) {
+export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = false, onPasswordRecoveryComplete, restoredUser = null }: AuthProps) {
   const [isLogin, setIsLogin] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +41,7 @@ export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = 
   const [mfaSecret, setMfaSecret] = useState<string>("");
   const [mfaCode, setMfaCode] = useState<string>("");
   const [mfaUser, setMfaUser] = useState<User | null>(null);
+  const restoredMfaStarted = useRef<string | null>(null);
 
   const [formData, setFormData] = useState({
     email: "",
@@ -94,6 +96,18 @@ export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = 
     setMfaCode("");
     setAuthStatus("mfaSetup");
   };
+
+  useEffect(() => {
+    if (!restoredUser || restoredMfaStarted.current === restoredUser.id) return;
+    restoredMfaStarted.current = restoredUser.id;
+    setIsLogin(true);
+    setError(null);
+    continueWithMfa(restoredUser).catch(async (err: any) => {
+      console.error("Failed to start MFA for restored admin session:", err);
+      try { await supabase.auth.signOut(); } catch {}
+      setError(err?.message || t.mfaSetupError);
+    });
+  }, [restoredUser]);
 
   const handleVerifyMfa = async () => {
     if (!mfaFactorId || !mfaChallengeId || mfaCode.trim().length !== 6 || !mfaUser) {
@@ -155,12 +169,13 @@ export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = 
       setAuthStatus("resetPassword");
       return;
     }
+    if (restoredUser) return;
     const pendingEmail = window.localStorage.getItem("gcm_pending_verification_email");
     if (pendingEmail) {
       setFormData((prev) => ({ ...prev, email: pendingEmail }));
       setAuthStatus("verifyEmail");
     }
-  }, [passwordRecovery]);
+  }, [passwordRecovery, restoredUser]);
 
   useEffect(() => {
     if (passwordRecovery) setAuthStatus("resetPassword");
@@ -174,7 +189,7 @@ export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = 
   useEffect(() => {
     const checkConfirmedSession = async () => {
       const recoveryType = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("type");
-      if (passwordRecovery || recoveryType === "recovery") return;
+      if (passwordRecovery || restoredUser || recoveryType === "recovery") return;
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.user?.email_confirmed_at) return;
 
@@ -199,14 +214,14 @@ export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = 
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, session) => {
-        if (event === "SIGNED_IN" && session?.user?.email_confirmed_at) {
+        if (!restoredUser && event === "SIGNED_IN" && session?.user?.email_confirmed_at) {
           window.setTimeout(checkConfirmedSession, 0);
         }
       },
     );
 
     return () => subscription.unsubscribe();
-  }, [onAuthSuccess, passwordRecovery]);
+  }, [onAuthSuccess, passwordRecovery, restoredUser]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));

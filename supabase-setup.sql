@@ -554,7 +554,7 @@ INSERT INTO storage.buckets (
 VALUES (
   'leader-media',
   'leader-media',
-  true,
+  false,
   5242880,
   ARRAY[
     'image/jpeg',
@@ -564,7 +564,7 @@ VALUES (
 )
 ON CONFLICT (id)
 DO UPDATE SET
-  public = true,
+  public = false,
   file_size_limit = 5242880,
   allowed_mime_types = ARRAY[
     'image/jpeg',
@@ -640,7 +640,8 @@ USING (
   AND public.can_edit_library()
 );
 
--- Leader-media policies: only approved users can read, only home editors (super_admin/edit_home + aal2) can write via service_role worker (storage RLS via is_approved_admin)
+-- Leader-media reads are limited to approved users. Upload, update, and delete
+-- operations go through the Worker, which checks edit_home and uses service_role.
 DROP POLICY IF EXISTS "leader_media_select_approved_users" ON storage.objects;
 DROP POLICY IF EXISTS "leader_media_insert_home_editors" ON storage.objects;
 DROP POLICY IF EXISTS "leader_media_update_home_editors" ON storage.objects;
@@ -653,37 +654,6 @@ TO authenticated
 USING (
   bucket_id = 'leader-media'
   AND public.is_approved_user()
-);
-
-CREATE POLICY "leader_media_insert_home_editors"
-ON storage.objects
-FOR INSERT
-TO authenticated
-WITH CHECK (
-  bucket_id = 'leader-media'
-  AND public.is_approved_admin()
-);
-
-CREATE POLICY "leader_media_update_home_editors"
-ON storage.objects
-FOR UPDATE
-TO authenticated
-USING (
-  bucket_id = 'leader-media'
-  AND public.is_approved_admin()
-)
-WITH CHECK (
-  bucket_id = 'leader-media'
-  AND public.is_approved_admin()
-);
-
-CREATE POLICY "leader_media_delete_home_editors"
-ON storage.objects
-FOR DELETE
-TO authenticated
-USING (
-  bucket_id = 'leader-media'
-  AND public.is_approved_admin()
 );
 
 -- Do not remove SELECT, INSERT, UPDATE, or DELETE

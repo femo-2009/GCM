@@ -16,6 +16,9 @@ create table if not exists public.videos (
   updated_at timestamptz not null default now()
 );
 
+-- Run supabase-setup.sql first so the access-check functions exist.
+alter table public.videos enable row level security;
+
 -- Migration for existing databases created before the `type` column existed:
 alter table public.videos add column if not exists type text not null default 'video';
 alter table public.videos alter column storage_path drop not null;
@@ -83,6 +86,43 @@ create trigger videos_set_updated_at
 before update on public.videos
 for each row
 execute function public.set_updated_at();
+
+drop policy if exists "Approved users can read videos" on public.videos;
+create policy "Approved users can read videos"
+on public.videos
+for select
+to authenticated
+using (public.is_approved_user());
+
+drop policy if exists "Approved admins can insert videos" on public.videos;
+create policy "Approved admins can insert videos"
+on public.videos
+for insert
+to authenticated
+with check (public.is_approved_admin());
+
+drop policy if exists "Approved admins can update videos" on public.videos;
+create policy "Approved admins can update videos"
+on public.videos
+for update
+to authenticated
+using (public.is_approved_admin())
+with check (public.is_approved_admin());
+
+drop policy if exists "Approved admins can delete videos" on public.videos;
+create policy "Approved admins can delete videos"
+on public.videos
+for delete
+to authenticated
+using (public.is_approved_admin());
+
+drop policy if exists "Service role full access videos" on public.videos;
+create policy "Service role full access videos"
+on public.videos
+for all
+to service_role
+using (true)
+with check (true);
 
 -- Storage policies are defined in supabase-setup.sql and use public.can_edit_library().
 -- Direct video uploads are disabled; videos must use validated HTTPS YouTube URLs.

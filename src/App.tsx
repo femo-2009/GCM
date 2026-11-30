@@ -25,6 +25,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [lang, setLang] = useState<Language>('ar');
   const [user, setUser] = useState<User | null>(null);
+  const [restoredAdmin, setRestoredAdmin] = useState<User | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(hasPasswordRecoveryRedirect);
   const [groups, setGroups] = useState<Group[]>([]);
   const [currentTab, setCurrentTab] = useState('home');
@@ -99,7 +100,13 @@ export default function App() {
           const authenticatedUser = await fetchProfileFromApi(session.access_token);
 
           if (authenticatedUser.status === 'approved') {
-            setUser(authenticatedUser);
+            if (authenticatedUser.role === 'admin' || authenticatedUser.role === 'super_admin') {
+              // Never render an admin view from a restored AAL1 session. Auth
+              // will challenge (or enroll) MFA before passing this user back.
+              setRestoredAdmin(authenticatedUser);
+            } else {
+              setUser(authenticatedUser);
+            }
           } else {
             await supabase.auth.signOut();
           }
@@ -116,6 +123,7 @@ export default function App() {
   }, [isPasswordRecovery]);
 
   const handleAuthSuccess = (authenticatedUser: User) => {
+    setRestoredAdmin(null);
     setUser(authenticatedUser);
     setCurrentTab('home');
   };
@@ -157,7 +165,7 @@ export default function App() {
   }
 
   if (!user) {
-    return <Auth lang={lang} setLang={setLang} onAuthSuccess={handleAuthSuccess} />;
+    return <Auth lang={lang} setLang={setLang} onAuthSuccess={handleAuthSuccess} restoredUser={restoredAdmin} />;
   }
 
   return (
