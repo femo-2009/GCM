@@ -15,10 +15,17 @@ import GCMView from './components/GCMView';
 import AdminPanelView from './components/AdminPanelView';
 import LoadingBar from './components/LoadingBar';
 
+function hasPasswordRecoveryRedirect() {
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const queryParams = new URLSearchParams(window.location.search);
+  return hashParams.get('type') === 'recovery' || queryParams.get('type') === 'recovery';
+}
+
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [lang, setLang] = useState<Language>('ar');
   const [user, setUser] = useState<User | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(hasPasswordRecoveryRedirect);
   const [groups, setGroups] = useState<Group[]>([]);
   const [currentTab, setCurrentTab] = useState('home');
 
@@ -30,6 +37,9 @@ export default function App() {
   };
 
   useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const isAuthCallback = hasPasswordRecoveryRedirect() || searchParams.has('code');
+    if (isAuthCallback) return;
     // On fresh load, ensure history has current tab so back from modal stays on same page, not home
     try { window.history.replaceState({ tab: currentTab }, '', `?tab=${currentTab}`); } catch {}
   }, []);
@@ -52,6 +62,8 @@ export default function App() {
 
   // Always start on home when site/app is closed and reopened (not last tab)
   useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    if (hasPasswordRecoveryRedirect() || searchParams.has('code')) return;
     try { localStorage.removeItem('gcm_current_tab'); } catch {}
     // Clear any stale ?tab= query param on fresh load
     if (window.location.search.includes('tab=')) {
@@ -66,10 +78,21 @@ export default function App() {
     html.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
 
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') setIsPasswordRecovery(true);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
   // On mount: check for existing Supabase session (no passwords in localStorage)
   useEffect(() => {
     const initSession = async () => {
       try {
+        if (isPasswordRecovery || hasPasswordRecoveryRedirect()) {
+          setIsPasswordRecovery(true);
+          return;
+        }
         const { data: { session } } = await supabase.auth.getSession();
 
         if (session?.access_token) {
@@ -90,7 +113,7 @@ export default function App() {
     };
 
     initSession();
-  }, []);
+  }, [isPasswordRecovery]);
 
   const handleAuthSuccess = (authenticatedUser: User) => {
     setUser(authenticatedUser);
@@ -114,6 +137,21 @@ export default function App() {
         lang={lang}
         setLang={setLang}
         onComplete={() => setShowSplash(false)}
+      />
+    );
+  }
+
+  if (isPasswordRecovery) {
+    return (
+      <Auth
+        lang={lang}
+        setLang={setLang}
+        onAuthSuccess={handleAuthSuccess}
+        passwordRecovery
+        onPasswordRecoveryComplete={() => {
+          setIsPasswordRecovery(false);
+          setUser(null);
+        }}
       />
     );
   }

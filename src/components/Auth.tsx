@@ -21,16 +21,18 @@ interface AuthProps {
   lang: Language;
   setLang: (l: Language) => void;
   onAuthSuccess: (user: User) => void;
+  passwordRecovery?: boolean;
+  onPasswordRecoveryComplete?: () => void;
 }
 
-export default function Auth({ lang, setLang, onAuthSuccess }: AuthProps) {
+export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = false, onPasswordRecoveryComplete }: AuthProps) {
   const [isLogin, setIsLogin] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [otp, setOtp] = useState("");
   const [authStatus, setAuthStatus] = useState<
-    "idle" | "pending" | "blocked" | "registered" | "verifyEmail" | "mfaSetup" | "mfaChallenge"
+    "idle" | "pending" | "blocked" | "registered" | "verifyEmail" | "mfaSetup" | "mfaChallenge" | "forgotPassword" | "recoverySent" | "resetPassword" | "passwordUpdated"
   >("idle");
   const [mfaFactorId, setMfaFactorId] = useState<string>("");
   const [mfaChallengeId, setMfaChallengeId] = useState<string>("");
@@ -149,16 +151,30 @@ export default function Auth({ lang, setLang, onAuthSuccess }: AuthProps) {
 
   // Restore the email-verification screen after the user closes and reopens the site.
   useEffect(() => {
+    if (passwordRecovery) {
+      setAuthStatus("resetPassword");
+      return;
+    }
     const pendingEmail = window.localStorage.getItem("gcm_pending_verification_email");
     if (pendingEmail) {
       setFormData((prev) => ({ ...prev, email: pendingEmail }));
       setAuthStatus("verifyEmail");
     }
-  }, []);
+  }, [passwordRecovery]);
+
+  useEffect(() => {
+    if (passwordRecovery) setAuthStatus("resetPassword");
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") setAuthStatus("resetPassword");
+    });
+    return () => subscription.unsubscribe();
+  }, [passwordRecovery]);
 
   // Detect the session created after the user clicks the email confirmation link.
   useEffect(() => {
     const checkConfirmedSession = async () => {
+      const recoveryType = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("type");
+      if (passwordRecovery || recoveryType === "recovery") return;
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.user?.email_confirmed_at) return;
 
@@ -190,11 +206,83 @@ export default function Auth({ lang, setLang, onAuthSuccess }: AuthProps) {
     );
 
     return () => subscription.unsubscribe();
-  }, [onAuthSuccess]);
+  }, [onAuthSuccess, passwordRecovery]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
     setError(null);
+  };
+
+  const handleRequestPasswordReset = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const email = formData.email.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setError(t.invalidEmail);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      const redirectTo = `${window.location.origin}${window.location.pathname}`;
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+      if (resetError) throw resetError;
+      setAuthStatus("recoverySent");
+    } catch (err: any) {
+      console.error("Password reset email request failed:", err);
+      setError(t.recoveryError);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpdatePassword = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (formData.password !== formData.confirmPassword) {
+      setError(t.passwordsDoNotMatch);
+      return;
+    }
+    const hasRequiredSymbol = Array.from("!@#$%^&*()_+-=[]{};\\':\"|<>?,./`~").some((character) => formData.password.includes(character));
+    if (
+      formData.password.length < 12 ||
+      !/[a-z]/.test(formData.password) ||
+      !/[A-Z]/.test(formData.password) ||
+      !/[0-9]/.test(formData.password) ||
+      !hasRequiredSymbol
+    ) {
+      setError(t.recoveryWeakPassword);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({ password: formData.password });
+      if (updateError) throw updateError;
+      setFormData((prev) => ({ ...prev, password: "", confirmPassword: "" }));
+      setAuthStatus("passwordUpdated");
+    } catch (err: any) {
+      console.error("Password update failed:", err);
+      setError(err.message || t.recoveryError);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRecoveryReturnToLogin = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const { error: signOutError } = await supabase.auth.signOut();
+      if (signOutError) throw signOutError;
+      setAuthStatus("idle");
+      setIsLogin(true);
+      onPasswordRecoveryComplete?.();
+    } catch (err: any) {
+      setError(err.message || t.recoveryError);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const uploadPendingSignupAvatar = async () => {
@@ -411,6 +499,93 @@ export default function Auth({ lang, setLang, onAuthSuccess }: AuthProps) {
           >
             {loading ? t.verifying : isSetup ? t.mfaEnableButton : t.mfaVerifyButton}
           </button>
+        </motion.div>
+      </div>
+    );
+  }
+
+  if (["forgotPassword", "recoverySent", "resetPassword", "passwordUpdated"].includes(authStatus)) {
+    const isRequestingReset = authStatus === "forgotPassword";
+    const isRecoverySent = authStatus === "recoverySent";
+    const isUpdatingPassword = authStatus === "resetPassword";
+    const isPasswordUpdated = authStatus === "passwordUpdated";
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6" style={{ direction: dir }}>
+        <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-md p-8">
+          <div className="w-16 h-16 mx-auto rounded-full bg-indigo-50 border-2 border-indigo-200 flex items-center justify-center mb-5">
+            <ShieldCheck className="w-8 h-8 text-indigo-600" />
+          </div>
+          <h2 className="text-2xl font-extrabold text-slate-900 text-center mb-3">
+            {isRequestingReset || isRecoverySent ? t.forgotPasswordTitle : t.newPasswordTitle}
+          </h2>
+          <p className="text-slate-500 text-sm leading-relaxed text-center mb-6">
+            {isRecoverySent ? t.recoveryEmailSent : isPasswordUpdated ? t.passwordUpdated : isRequestingReset ? t.forgotPasswordMessage : t.newPasswordMessage}
+          </p>
+
+          {isRequestingReset && (
+            <form onSubmit={handleRequestPasswordReset} className="space-y-4">
+              <input
+                type="email"
+                name="email"
+                required
+                autoComplete="email"
+                value={formData.email}
+                onChange={handleChange}
+                placeholder="example@email.com"
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-3 text-sm text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
+                dir="ltr"
+              />
+              {error && <p role="alert" className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl px-4 py-3">{error}</p>}
+              <button type="submit" disabled={loading} className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl text-sm">
+                {loading ? t.verifying : t.sendResetLink}
+              </button>
+            </form>
+          )}
+
+          {isUpdatingPassword && (
+            <form onSubmit={handleUpdatePassword} className="space-y-4">
+              <input
+                type="password"
+                name="password"
+                required
+                autoComplete="new-password"
+                value={formData.password}
+                onChange={handleChange}
+                placeholder={t.newPassword}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-3 text-sm text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
+                dir="ltr"
+              />
+              <input
+                type="password"
+                name="confirmPassword"
+                required
+                autoComplete="new-password"
+                value={formData.confirmPassword}
+                onChange={handleChange}
+                placeholder={t.confirmPassword}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-3 text-sm text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
+                dir="ltr"
+              />
+              {error && <p role="alert" className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl px-4 py-3">{error}</p>}
+              <button type="submit" disabled={loading} className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl text-sm">
+                {loading ? t.verifying : t.updatePassword}
+              </button>
+            </form>
+          )}
+
+          {(isRequestingReset || isRecoverySent) && (
+            <button type="button" onClick={() => { setAuthStatus("idle"); setIsLogin(true); setError(null); }} className="w-full mt-3 py-2 text-indigo-600 hover:text-indigo-800 font-semibold text-sm">
+              {t.backToLogin}
+            </button>
+          )}
+          {isPasswordUpdated && (
+            <>
+              {error && <p role="alert" className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl px-4 py-3 mt-4">{error}</p>}
+              <button type="button" onClick={handleRecoveryReturnToLogin} disabled={loading} className="w-full mt-3 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl text-sm">
+                {loading ? t.verifying : t.backToLogin}
+              </button>
+            </>
+          )}
         </motion.div>
       </div>
     );
@@ -772,6 +947,18 @@ export default function Auth({ lang, setLang, onAuthSuccess }: AuthProps) {
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white transition-all font-sans"
                       dir="ltr"
                     />
+                  </div>
+                )}
+
+                {isLogin && (
+                  <div className="text-right -mt-2">
+                    <button
+                      type="button"
+                      onClick={() => { setAuthStatus("forgotPassword"); setError(null); }}
+                      className="text-indigo-600 hover:text-indigo-800 text-xs font-semibold cursor-pointer"
+                    >
+                      {t.forgotPassword}
+                    </button>
                   </div>
                 )}
 
