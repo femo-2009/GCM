@@ -1,19 +1,19 @@
-import { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { Language, translations } from './translations';
 import { User, Group } from './types';
 import { supabase } from './lib/supabase';
 import { fetchProfileFromApi } from './lib/authApi';
 import { LoadingProvider } from './lib/LoadingContext';
-import Splash from './components/Splash';
-import Auth from './components/Auth';
 import Navbar from './components/Navbar';
-import HomeView from './components/HomeView';
-import LibraryView from './components/LibraryView';
-import GroupsView from './components/GroupsView';
-import GCMView from './components/GCMView';
-import AdminPanelView from './components/AdminPanelView';
 import LoadingBar from './components/LoadingBar';
+
+const Splash = lazy(() => import('./components/Splash'));
+const Auth = lazy(() => import('./components/Auth'));
+const HomeView = lazy(() => import('./components/HomeView'));
+const LibraryView = lazy(() => import('./components/LibraryView'));
+const GroupsView = lazy(() => import('./components/GroupsView'));
+const GCMView = lazy(() => import('./components/GCMView'));
+const AdminPanelView = lazy(() => import('./components/AdminPanelView'));
 
 function hasPasswordRecoveryRedirect() {
   const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -60,6 +60,11 @@ export default function App() {
   }, [currentTab]);
 
   const t = translations[lang];
+  const screenFallback = (
+    <div className="grid min-h-[55vh] place-items-center text-sm text-slate-500" role="status" aria-live="polite">
+      {t.splashLoading}
+    </div>
+  );
 
   // Always start on home when site/app is closed and reopened (not last tab)
   useEffect(() => {
@@ -141,36 +146,44 @@ export default function App() {
 
   if (showSplash) {
     return (
-      <Splash
-        lang={lang}
-        setLang={setLang}
-        onComplete={() => setShowSplash(false)}
-      />
+      <Suspense fallback={screenFallback}>
+        <Splash
+          lang={lang}
+          setLang={setLang}
+          onComplete={() => setShowSplash(false)}
+        />
+      </Suspense>
     );
   }
 
   if (isPasswordRecovery) {
     return (
-      <Auth
-        lang={lang}
-        setLang={setLang}
-        onAuthSuccess={handleAuthSuccess}
-        passwordRecovery
-        onPasswordRecoveryComplete={() => {
-          setIsPasswordRecovery(false);
-          setUser(null);
-        }}
-      />
+      <Suspense fallback={screenFallback}>
+        <Auth
+          lang={lang}
+          setLang={setLang}
+          onAuthSuccess={handleAuthSuccess}
+          passwordRecovery
+          onPasswordRecoveryComplete={() => {
+            setIsPasswordRecovery(false);
+            setUser(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (!user) {
-    return <Auth lang={lang} setLang={setLang} onAuthSuccess={handleAuthSuccess} restoredUser={restoredAdmin} />;
+    return (
+      <Suspense fallback={screenFallback}>
+        <Auth lang={lang} setLang={setLang} onAuthSuccess={handleAuthSuccess} restoredUser={restoredAdmin} />
+      </Suspense>
+    );
   }
 
   return (
     <LoadingProvider>
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
+      <div className="app-shell min-h-screen text-slate-900 flex flex-col font-sans">
         <Navbar
           currentTab={currentTab}
           setCurrentTab={navigateTab}
@@ -180,27 +193,26 @@ export default function App() {
           onLogout={handleLogout}
         />
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pb-24 md:pb-12">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={currentTab}
-              initial={{ opacity: 0, y: 8, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -8, scale: 0.98 }}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            >
-              {currentTab === 'home' && (
-                <HomeView lang={lang} user={user} groups={groups} setGroups={setGroups} onNavigate={navigateTab} />
-              )}
-              {currentTab === 'library' && <LibraryView lang={lang} user={user} />}
-              {currentTab === 'groups' && (
-                <GroupsView lang={lang} user={user} groups={groups} setGroups={setGroups} onNavigate={navigateTab} />
-              )}
-              {currentTab === 'gcm' && (
-                <GCMView lang={lang} user={user} onUserUpdate={handleUserUpdate} />
-              )}
-              {currentTab === 'admin' && <AdminPanelView lang={lang} user={user} />}
-            </motion.div>
-          </AnimatePresence>
+          <div key={currentTab} className="view-transition">
+              <Suspense fallback={(
+                <div className="flex min-h-[55vh] flex-col items-center justify-center gap-3 text-sm text-slate-500" role="status" aria-live="polite">
+                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
+                  <span>{t.splashLoading}</span>
+                </div>
+              )}>
+                {currentTab === 'home' && (
+                  <HomeView lang={lang} user={user} groups={groups} setGroups={setGroups} onNavigate={navigateTab} />
+                )}
+                {currentTab === 'library' && <LibraryView lang={lang} user={user} />}
+                {currentTab === 'groups' && (
+                  <GroupsView lang={lang} user={user} groups={groups} setGroups={setGroups} onNavigate={navigateTab} />
+                )}
+                {currentTab === 'gcm' && (
+                  <GCMView lang={lang} user={user} onUserUpdate={handleUserUpdate} />
+                )}
+                {currentTab === 'admin' && <AdminPanelView lang={lang} user={user} />}
+              </Suspense>
+          </div>
         </main>
         <LoadingBar />
         <footer className="border-t border-slate-200 bg-white py-8 pb-28 md:pb-8 text-center text-xs text-slate-500">

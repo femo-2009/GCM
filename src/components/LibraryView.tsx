@@ -14,7 +14,6 @@ import {
   RotateCw,
   X,
   FolderOpen,
-  AlertCircle,
 } from "lucide-react";
 
 import { Language, translations } from "../translations";
@@ -67,6 +66,7 @@ export default function LibraryView({ lang, user }: LibraryViewProps) {
   // View Item Modal State
   const [selectedItem, setSelectedItem] = useState<LibraryItem | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  const mediaUrlsRef = useRef<Record<string, string>>({});
 
   // Custom Video Player States
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -94,35 +94,46 @@ export default function LibraryView({ lang, user }: LibraryViewProps) {
         const data: LibraryItem[] = await res.json();
         setItems(data);
 
+        const activeIds = new Set(data.map((item) => item.id));
+        Object.entries(mediaUrlsRef.current).forEach(([id, url]) => {
+          if (!activeIds.has(id)) {
+            URL.revokeObjectURL(url);
+            delete mediaUrlsRef.current[id];
+          }
+        });
+
         const privateMedia = data.filter(
           (item) =>
             (item.type === 'photo') &&
             Boolean(item.url) &&
-            item.url!.startsWith('/api/videos/stream/'),
+            item.url!.startsWith('/api/videos/stream/') &&
+            !mediaUrlsRef.current[item.id],
         );
 
-        const loadedMedia = await Promise.all(
-          privateMedia.map(async (item) => {
+        const queue = [...privateMedia];
+        const loadedMedia: Array<readonly [string, string]> = [];
+        const workerCount = Math.min(3, queue.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (queue.length) {
+            const item = queue.shift();
+            if (!item?.url || mediaUrlsRef.current[item.id]) continue;
             try {
-              const mediaResponse = await fetch(item.url!, {
+              const mediaResponse = await fetch(item.url, {
                 headers: { Authorization: `Bearer ${token}` },
               });
-              if (!mediaResponse.ok) return null;
-              const blob = await mediaResponse.blob();
-              return [item.id, URL.createObjectURL(blob)] as const;
+              if (!mediaResponse.ok) continue;
+              const objectUrl = URL.createObjectURL(await mediaResponse.blob());
+              mediaUrlsRef.current[item.id] = objectUrl;
+              loadedMedia.push([item.id, objectUrl]);
             } catch {
-              return null;
+              // Individual media failures do not prevent the rest of the library from rendering.
             }
-          }),
-        );
+          }
+        }));
 
-        setMediaUrls((current) => {
-          const next = { ...current };
-          loadedMedia.forEach((entry) => {
-            if (entry) next[entry[0]] = entry[1];
-          });
-          return next;
-        });
+        if (loadedMedia.length) {
+          setMediaUrls((current) => ({ ...current, ...Object.fromEntries(loadedMedia) }));
+        }
       }
     } catch (err) {
       console.error(err);
@@ -135,8 +146,8 @@ export default function LibraryView({ lang, user }: LibraryViewProps) {
     fetchLibrary();
 
     return () => {
-      // Object URLs are released when the component is unmounted.
-      Object.values(mediaUrls).forEach((url) => URL.revokeObjectURL(url));
+      Object.values(mediaUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
+      mediaUrlsRef.current = {};
     };
   }, []);
 
@@ -161,6 +172,7 @@ export default function LibraryView({ lang, user }: LibraryViewProps) {
         if (!response.ok) return;
         const blob = await response.blob();
         const objectUrl = URL.createObjectURL(blob);
+        mediaUrlsRef.current[selectedItem.id] = objectUrl;
         setMediaUrls((current) => ({ ...current, [selectedItem.id]: objectUrl }));
       } catch (error) {
         console.error('Failed to load private video:', error);
@@ -199,6 +211,18 @@ export default function LibraryView({ lang, user }: LibraryViewProps) {
     if (videoRef.current) {
       videoRef.current.pause();
       videoRef.current.currentTime = 0;
+    }
+    if (selectedItem?.type === 'video') {
+      const objectUrl = mediaUrlsRef.current[selectedItem.id];
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        delete mediaUrlsRef.current[selectedItem.id];
+        setMediaUrls((current) => {
+          const next = { ...current };
+          delete next[selectedItem.id];
+          return next;
+        });
+      }
     }
     setIsPlaying(false);
     setCurrentTime(0);
@@ -718,7 +742,7 @@ export default function LibraryView({ lang, user }: LibraryViewProps) {
               <div
                 key={item.id}
                 onClick={() => setSelectedItem(item)}
-                className="bg-white border border-slate-200 rounded-3xl overflow-hidden hover:border-indigo-500/30 shadow-sm cursor-pointer flex flex-col group transition-all duration-300"
+                className="gcm-card bg-white border border-slate-200 rounded-3xl overflow-hidden hover:border-indigo-500/30 shadow-sm cursor-pointer flex flex-col group transition-all duration-300"
               >
                 {/* Visual Header depending on item type */}
                 {item.type === "photo" && item.url ? (

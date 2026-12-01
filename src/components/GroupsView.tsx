@@ -25,40 +25,17 @@ export default function GroupsView({ lang, user, groups, setGroups, onNavigate }
   const [groupsLoading, setGroupsLoading] = useState(true);
 
   
+  // The home endpoint already returns both groups and leaders; reuse one
+  // authenticated read rather than making two independent calls.
   useEffect(() => {
-    const loadLeaders = async () => {
+    let cancelled = false;
+    const loadGroupsAndLeaders = async () => {
       try {
         const {
           data: { session },
         } = await supabase.auth.getSession();
 
-        const response = await fetch('/api/leaders', {
-          headers: {
-            Authorization: `Bearer ${session?.access_token || ''}`,
-          },
-        });
-
-        if (!response.ok) {
-          throw new Error(`Failed to load leaders: ${response.status}`);
-        }
-
-        setLeaders(await response.json());
-      } catch (error) {
-        console.error(error);
-      }
-    };
-
-    loadLeaders();
-  }, []);
-
-  // Load groups when the Groups page opens
-  useEffect(() => {
-    const loadGroups = async () => {
-      try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-
+        if (!session?.access_token) return;
         const response = await fetch('/api/home', {
           headers: {
             Authorization: `Bearer ${session?.access_token || ''}`,
@@ -70,15 +47,19 @@ export default function GroupsView({ lang, user, groups, setGroups, onNavigate }
         }
 
         const data: any = await response.json();
-        setGroups(data.groups || []);
+        if (!cancelled) {
+          setGroups(data.groups || []);
+          setLeaders(data.leaders || []);
+        }
       } catch (error) {
         console.error('Failed to load groups:', error);
       } finally {
-        setGroupsLoading(false);
+        if (!cancelled) setGroupsLoading(false);
       }
     };
 
-    loadGroups();
+    loadGroupsAndLeaders();
+    return () => { cancelled = true; };
   }, [setGroups]);
 
   // Auto-open a specific group's detail modal when navigated from leader slider
@@ -213,18 +194,7 @@ export default function GroupsView({ lang, user, groups, setGroups, onNavigate }
         const freshData: any = await freshRes.json();
         setGroups(freshData.groups || []);
         
-        // Re-fetch leaders to reflect changes
-        const freshLeaders = await fetch('/api/leaders', {
-          headers: {
-            Authorization: `Bearer ${refreshSession?.access_token || ''}`,
-          },
-        });
-
-        if (!freshLeaders.ok) {
-          throw new Error(`Failed to refresh leaders: ${freshLeaders.status}`);
-        }
-
-        setLeaders(await freshLeaders.json());
+        setLeaders(freshData.leaders || []);
 
         // Reset
         setIsAdding(false);
@@ -350,7 +320,7 @@ export default function GroupsView({ lang, user, groups, setGroups, onNavigate }
               <div
                 key={group.id}
                 onClick={() => setSelectedGroup(group)}
-                className="bg-white border border-slate-200 rounded-3xl overflow-hidden hover:border-indigo-500/30 shadow-sm cursor-pointer flex flex-col group transition-all duration-300"
+                className="gcm-card bg-white border border-slate-200 rounded-3xl overflow-hidden hover:border-indigo-500/30 shadow-sm cursor-pointer flex flex-col group transition-all duration-300"
               >
                 <div className="h-48 overflow-hidden bg-slate-100 relative">
                   <img 

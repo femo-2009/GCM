@@ -1,15 +1,7 @@
 import { useEffect, useState } from 'react';
-import { motion } from 'motion/react';
 import { Sparkles, Globe } from 'lucide-react';
 import { Language, translations } from '../translations';
 import logoImg1 from '../assets/logo-splash-1.png';
-import logoImg2 from '../assets/logo-splash-2.png';
-import logoImg3 from '../assets/logo-splash-3.png';
-import logoImg4 from '../assets/logo-splash-4.png';
-import logoImg5 from '../assets/logo-splash-5.png';
-import logoImg6 from '../assets/logo-splash-6.png';
-
-const splashLogos = [logoImg1, logoImg2, logoImg3, logoImg4, logoImg5, logoImg6];
 
 interface SplashProps {
   onComplete: () => void;
@@ -19,7 +11,7 @@ interface SplashProps {
 
 export default function Splash({ onComplete, lang, setLang }: SplashProps) {
   const [progress, setProgress] = useState(0);
-  const [logoImg] = useState(() => splashLogos[Math.floor(Math.random() * splashLogos.length)]);
+  const logoImg = logoImg1;
   const t = translations[lang];
 
   useEffect(() => {
@@ -60,12 +52,7 @@ export default function Splash({ onComplete, lang, setLang }: SplashProps) {
 
       <div className="max-w-md w-full text-center flex flex-col items-center relative z-10">
         {/* Glowing Logo */}
-        <motion.div
-          initial={{ scale: 0.8, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={{ duration: 1.2, ease: 'easeOut' }}
-          className="relative mb-8"
-        >
+        <div className="relative mb-8 splash-enter">
           <div className="absolute inset-0 bg-indigo-500/10 rounded-full blur-2xl animate-pulse" />
           <div className="relative w-28 h-28 bg-gradient-to-tr from-indigo-700 via-indigo-600 to-indigo-500 rounded-3xl p-0.5 shadow-xl flex items-center justify-center transform rotate-12 hover:rotate-0 transition-transform duration-500">
             <div className="w-full h-full bg-white rounded-[22px] flex items-center justify-center transform -rotate-12 hover:rotate-0 transition-transform duration-500 overflow-hidden">
@@ -76,37 +63,27 @@ export default function Splash({ onComplete, lang, setLang }: SplashProps) {
           <div className="absolute -top-1 -right-1 bg-indigo-600 text-white p-1.5 rounded-full shadow-lg">
             <Sparkles className="w-4 h-4" />
           </div>
-        </motion.div>
+        </div>
 
         {/* App Title with Elegant Typography */}
-        <motion.h1
-          initial={{ y: 20, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ delay: 0.3, duration: 0.8 }}
-          className="text-3xl md:text-4xl font-extrabold tracking-tight text-indigo-950 font-sans"
+        <h1
+          className="splash-enter splash-enter-delay-1 text-3xl md:text-4xl font-extrabold tracking-tight text-indigo-950 font-sans"
           style={{ direction: lang === 'ar' ? 'rtl' : 'ltr' }}
         >
           {t.welcomeToGCM}
-        </motion.h1>
+        </h1>
 
         {/* Subtitle */}
-        <motion.p
-          initial={{ y: 20, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ delay: 0.5, duration: 0.8 }}
-          className="text-slate-600 mt-3 text-sm md:text-base max-w-xs md:max-w-md font-sans"
+        <p
+          className="splash-enter splash-enter-delay-2 text-slate-600 mt-3 text-sm md:text-base max-w-xs md:max-w-md font-sans"
           style={{ direction: lang === 'ar' ? 'rtl' : 'ltr' }}
         >
           {t.splashSubtitle}
-        </motion.p>
+        </p>
 
         {/* Progress Loading Bar */}
         <div className="w-64 bg-slate-200 border border-slate-300 h-2.5 rounded-full mt-10 overflow-hidden relative shadow-inner">
-          <motion.div 
-            className="bg-gradient-to-r from-indigo-600 to-indigo-500 h-full rounded-full"
-            animate={{ width: `${progress}%` }}
-            transition={{ ease: 'linear' }}
-          />
+          <div className="splash-progress bg-gradient-to-r from-indigo-600 to-indigo-500 h-full rounded-full" style={{ width: `${progress}%` }} />
         </div>
         
         <span className="text-slate-500 text-xs mt-3 font-mono">
