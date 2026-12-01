@@ -140,7 +140,8 @@ export default function GroupsView({ lang, user, groups, setGroups, onNavigate }
           body: JSON.stringify({
             title,
             description,
-            photo
+            photo,
+            leaderIds: Array.from(selectedLeaderIds),
           }),
         });
 
@@ -159,42 +160,15 @@ export default function GroupsView({ lang, user, groups, setGroups, onNavigate }
         // Parse response to get group id (for newly created groups)
         const savedGroup: any = await res.json();
         const groupId = savedGroup.id || editingGroup?.id;
-
-        // Assign / unassign leaders
-        const authToken = (await supabase.auth.getSession()).data.session?.access_token;
-        for (const leader of leaders) {
-          const shouldBeAssigned = selectedLeaderIds.has(leader.id);
-          const currentlyAssigned = leader.groupId === groupId;
-          if (shouldBeAssigned !== currentlyAssigned) {
-            await fetch(`/api/leaders/${leader.id}`, {
-              method: 'PUT',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${authToken}`
-              },
-              body: JSON.stringify({ groupId: shouldBeAssigned ? groupId : '' }),
-            });
-          }
-        }
-
-        // Refresh groups
-        const { data: { session: refreshSession } } =
-          await supabase.auth.getSession();
-
-        const freshRes = await fetch('/api/home', {
-          headers: {
-            Authorization: `Bearer ${refreshSession?.access_token || ''}`,
-          },
-        });
-
-        if (!freshRes.ok) {
-          throw new Error(`Failed to refresh groups: ${freshRes.status}`);
-        }
-
-        const freshData: any = await freshRes.json();
-        setGroups(freshData.groups || []);
-        
-        setLeaders(freshData.leaders || []);
+        const updatedGroup = { ...editingGroup, ...savedGroup } as Group;
+        setGroups((current) => isEdit
+          ? current.map((group) => group.id === groupId ? updatedGroup : group)
+          : [...current, updatedGroup]);
+        setLeaders((current) => current.map((leader) => {
+          if (selectedLeaderIds.has(leader.id)) return { ...leader, groupId };
+          if (leader.groupId === groupId) return { ...leader, groupId: '' };
+          return leader;
+        }));
 
         // Reset
         setIsAdding(false);
@@ -248,23 +222,10 @@ export default function GroupsView({ lang, user, groups, setGroups, onNavigate }
           throw new Error(errorMessage);
         }
         
-        // Refresh groups after delete
-        const {
-          data: { session: refreshSession },
-        } = await supabase.auth.getSession();
-
-        const freshRes = await fetch('/api/home', {
-          headers: {
-            Authorization: `Bearer ${refreshSession?.access_token || ''}`,
-          },
-        });
-
-        if (!freshRes.ok) {
-          throw new Error(`Failed to refresh groups: ${freshRes.status}`);
-        }
-
-        const freshData: any = await freshRes.json();
-        setGroups(freshData.groups || []);
+        setGroups((current) => current.filter((group) => group.id !== id));
+        setLeaders((current) => current.map((leader) =>
+          leader.groupId === id ? { ...leader, groupId: '' } : leader
+        ));
         alert(lang === 'ar' ? 'تم حذف المجموعة بنجاح' : 'Group deleted successfully');
       } catch (err: any) {
         console.error(err);

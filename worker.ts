@@ -184,7 +184,8 @@ async function ensureUserProfile(supabase: any, authUser: any, overrides: Record
 
 // Helper: fetch app_data from Supabase
 async function getAppData(supabase: any) {
-  const { data } = await supabase.from('app_data').select('value').eq('key', 'portal_app_data').maybeSingle();
+  const { data, error } = await supabase.from('app_data').select('value').eq('key', 'portal_app_data').maybeSingle();
+  if (error) throw error;
   return data?.value || {};
 }
 
@@ -721,7 +722,10 @@ app.delete('/api/leaders/:id', authenticateUser, async (c) => {
     const target = leaders.find((l: any) => l.id === id);
     await saveAppData(supabase, { ...appData, leaders: leaders.filter((l: any) => l.id !== id) });
     if (target?.photo && isSafeLeaderMediaPath(target.photo)) {
-      try { await supabase.storage.from('leader-media').remove([target.photo]); } catch {}
+      const cleanup = supabase.storage.from('leader-media').remove([target.photo])
+        .then(({ error }: any) => { if (error) console.error('Leader media cleanup failed:', error.message); })
+        .catch((error: any) => console.error('Leader media cleanup failed:', error));
+      c.executionCtx.waitUntil(cleanup);
     }
     await writeAuditLog(supabase, c, user.id, 'delete_leader', 'leader', id);
     return c.json({ success: true });
@@ -748,11 +752,21 @@ app.post('/api/groups', authenticateUser, async (c) => {
       return c.json({ error: 'Forbidden - Insufficient permissions' }, 403);
     }
     const supabase = createSupabaseClient(c.env);
-    const { title, description, photo } = await readJson(c);
+    const { title, description, photo, leaderIds } = await readJson(c);
     if (!validLibraryText(title, 200) || !validLibraryText(description, 5000)) return c.json({ error: 'Invalid title or description' }, 400);
+    if (leaderIds !== undefined && (!Array.isArray(leaderIds) || leaderIds.length > 500 || !leaderIds.every((id: unknown) => typeof id === 'string' && id.length <= 100))) {
+      return c.json({ error: 'Invalid leader assignments' }, 400);
+    }
     const appData = await getAppData(supabase);
+    const leaders = Array.isArray(appData.leaders) ? appData.leaders : [];
+    if (Array.isArray(leaderIds) && leaderIds.some((id: string) => !leaders.some((leader: any) => leader.id === id))) {
+      return c.json({ error: 'One or more selected leaders do not exist' }, 400);
+    }
     const newGroup = { id: `group-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`, title, description, photo: photo || '' };
-    await saveAppData(supabase, { ...appData, groups: [...(appData.groups || []), newGroup] });
+    const updatedLeaders = Array.isArray(leaderIds)
+      ? leaders.map((leader: any) => leaderIds.includes(leader.id) ? { ...leader, groupId: newGroup.id } : leader)
+      : leaders;
+    await saveAppData(supabase, { ...appData, groups: [...(appData.groups || []), newGroup], leaders: updatedLeaders });
     await writeAuditLog(supabase, c, user.id, 'create_group', 'group', newGroup.id, { title });
     return c.json(newGroup, 201);
   } catch {
@@ -763,18 +777,32 @@ app.post('/api/groups', authenticateUser, async (c) => {
 app.put('/api/groups/:id', authenticateUser, async (c) => {
   try {
     const user = c.get('user');
-    const supabase = createSupabaseClient(c.env);
-    const { id } = c.req.param();
-    const { title, description, photo } = await readJson(c);
-    const appData = await getAppData(supabase);
-    const groups = appData.groups || [];
-    const idx = groups.findIndex((g: any) => g.id === id);
-    if (idx === -1) return c.json({ error: 'Group not found' }, 404);
-    const existing = groups[idx];
     const isAdmin = user.role === 'super_admin' || user.permissions?.includes('edit_groups');
     if (!isAdmin) return c.json({ error: 'Forbidden - Insufficient permissions' }, 403);
+    const supabase = createSupabaseClient(c.env);
+    const { id } = c.req.param();
+    const { title, description, photo, leaderIds } = await readJson(c);
+    if (leaderIds !== undefined && (!Array.isArray(leaderIds) || leaderIds.length > 500 || !leaderIds.every((leaderId: unknown) => typeof leaderId === 'string' && leaderId.length <= 100))) {
+      return c.json({ error: 'Invalid leader assignments' }, 400);
+    }
+    const appData = await getAppData(supabase);
+    const groups = Array.isArray(appData.groups) ? appData.groups : [];
+    const idx = groups.findIndex((g: any) => g.id === id);
+    if (idx === -1) return c.json({ error: 'Group not found' }, 404);
     groups[idx] = { ...groups[idx], title: title !== undefined ? title : groups[idx].title, description: description !== undefined ? description : groups[idx].description, photo: photo !== undefined ? photo : groups[idx].photo };
-    await saveAppData(supabase, { ...appData, groups });
+    let leaders = Array.isArray(appData.leaders) ? appData.leaders : [];
+    if (Array.isArray(leaderIds)) {
+      const selectedIds = new Set(leaderIds as string[]);
+      if ([...selectedIds].some((leaderId) => !leaders.some((leader: any) => leader.id === leaderId))) {
+        return c.json({ error: 'One or more selected leaders do not exist' }, 400);
+      }
+      leaders = leaders.map((leader: any) => {
+        if (selectedIds.has(leader.id)) return { ...leader, groupId: id };
+        if (leader.groupId === id) return { ...leader, groupId: '' };
+        return leader;
+      });
+    }
+    await saveAppData(supabase, { ...appData, groups, leaders });
     return c.json(groups[idx]);
   } catch {
     return c.json({ error: 'Failed to update group' }, 500);
@@ -790,7 +818,13 @@ app.delete('/api/groups/:id', authenticateUser, async (c) => {
     const supabase = createSupabaseClient(c.env);
     const { id } = c.req.param();
     const appData = await getAppData(supabase);
-    await saveAppData(supabase, { ...appData, groups: (appData.groups || []).filter((g: any) => g.id !== id) });
+    const groups = Array.isArray(appData.groups) ? appData.groups : [];
+    const leaders = Array.isArray(appData.leaders) ? appData.leaders : [];
+    await saveAppData(supabase, {
+      ...appData,
+      groups: groups.filter((group: any) => group.id !== id),
+      leaders: leaders.map((leader: any) => leader.groupId === id ? { ...leader, groupId: '' } : leader),
+    });
     await writeAuditLog(supabase, c, user.id, 'delete_group', 'group', id);
     return c.json({ success: true });
   } catch {
@@ -907,10 +941,14 @@ app.delete('/api/library/:id', authenticateUser, async (c) => {
       return c.json({ success: true });
     }
     const { data: mediaRow } = await supabase.from('videos').select('storage_path').eq('id', id).maybeSingle();
-    await supabase.from('videos').delete().eq('id', id);
+    const { error: deleteError } = await supabase.from('videos').delete().eq('id', id);
+    if (deleteError) throw deleteError;
     if (mediaRow?.storage_path) {
       const paths = (() => { try { const parsed = JSON.parse(mediaRow.storage_path); return Array.isArray(parsed) ? parsed : [mediaRow.storage_path]; } catch { return [mediaRow.storage_path]; } })();
-      await supabase.storage.from('media').remove(paths);
+      const cleanup = supabase.storage.from('media').remove(paths)
+        .then(({ error }: any) => { if (error) console.error('Library media cleanup failed:', error.message); })
+        .catch((error: any) => console.error('Library media cleanup failed:', error));
+      c.executionCtx.waitUntil(cleanup);
     }
     await writeAuditLog(supabase, c, user.id, 'delete_media', 'video', id);
     return c.json({ success: true });
@@ -1026,13 +1064,27 @@ async function signLeaderMediaValue(supabase: any, value: unknown): Promise<stri
 
 async function hydrateLeaders(supabase: any, leaders: any[]): Promise<any[]> {
   if (!Array.isArray(leaders) || leaders.length === 0) return leaders;
-  // Ensure every leader photo is resolved to a displayable URL (public or signed), never raw file path that looks like "leaders/..."
-  return Promise.all(leaders.map(async (l: any) => {
-    const photo = await signLeaderMediaValue(supabase, l.photo);
-    // If still raw path (bucket missing), return placeholder-friendly value so UI shows placeholder not "file"
-    const isRawPath = typeof photo === 'string' && photo.startsWith('leaders/');
-    return { ...l, photo: isRawPath ? '' : photo };
-  }));
+  const paths = [...new Set(leaders.map((leader: any) => leader.photo).filter(isSafeLeaderMediaPath))];
+  const signedUrls = new Map<string, string>();
+  if (paths.length > 0) {
+    const { data, error } = await supabase.storage.from('leader-media').createSignedUrls(paths, 900);
+    if (!error && Array.isArray(data)) {
+      for (const result of data) {
+        if (typeof result.path === 'string' && typeof result.signedUrl === 'string') {
+          signedUrls.set(result.path, result.signedUrl);
+        }
+      }
+    }
+  }
+  // Keep external/legacy photo values unchanged; an unresolved private path
+  // becomes empty so the UI can show its normal placeholder.
+  return leaders.map((leader: any) => {
+    const photo = leader.photo;
+    return {
+      ...leader,
+      photo: isSafeLeaderMediaPath(photo) ? signedUrls.get(photo) || '' : (typeof photo === 'string' ? photo : ''),
+    };
+  });
 }
 
 app.post('/api/leader-media/upload', authenticateUser, async (c) => {
@@ -1148,27 +1200,43 @@ app.delete('/api/profile-media', authenticateUser, async (c) => {
   }
 });
 
-async function signProfileMediaValue(supabase: any, value: unknown): Promise<unknown> {
-  if (typeof value !== 'string' || !value.includes('/')) return value;
-  const parts = value.split('/');
-  if (parts.length !== 3 || !PROFILE_MEDIA_SLOTS.has(parts[1])) return value;
-  const { data } = await supabase.storage.from('profile-media').createSignedUrl(value, 3600);
-  return data?.signedUrl || value;
-}
-
 async function hydrateProfileMedia(supabase: any, profile: any): Promise<any> {
   if (!profile) return profile;
+  const getPath = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    const parts = value.split('/');
+    return parts.length === 3 && PROFILE_MEDIA_SLOTS.has(parts[1]) ? value : null;
+  };
+  const values: unknown[] = [profile.photo, profile.personal_plan?.photo];
+  if (Array.isArray(profile.user_groups)) values.push(...profile.user_groups.map((group: any) => group.photo));
+  if (Array.isArray(profile.disciples)) values.push(...profile.disciples.map((disciple: any) => disciple.photo));
+  const paths = [...new Set(values.map(getPath).filter((path): path is string => path !== null))];
+  const signedUrls = new Map<string, string>();
+  if (paths.length > 0) {
+    const { data, error } = await supabase.storage.from('profile-media').createSignedUrls(paths, 3600);
+    if (!error && Array.isArray(data)) {
+      for (const result of data) {
+        if (typeof result.path === 'string' && typeof result.signedUrl === 'string') {
+          signedUrls.set(result.path, result.signedUrl);
+        }
+      }
+    }
+  }
+  const hydrate = (value: unknown) => {
+    const path = getPath(value);
+    return path ? signedUrls.get(path) || value : value;
+  };
   const hydrated = { ...profile };
-  hydrated.photo = await signProfileMediaValue(supabase, profile.photo);
+  hydrated.photo = hydrate(profile.photo);
   if (profile.personal_plan && typeof profile.personal_plan === 'object') {
     hydrated.personal_plan = { ...profile.personal_plan };
-    hydrated.personal_plan.photo = await signProfileMediaValue(supabase, profile.personal_plan.photo);
+    hydrated.personal_plan.photo = hydrate(profile.personal_plan.photo);
   }
   if (Array.isArray(profile.user_groups)) {
-    hydrated.user_groups = await Promise.all(profile.user_groups.map(async (group: any) => ({ ...group, photo: await signProfileMediaValue(supabase, group.photo) })));
+    hydrated.user_groups = profile.user_groups.map((group: any) => ({ ...group, photo: hydrate(group.photo) }));
   }
   if (Array.isArray(profile.disciples)) {
-    hydrated.disciples = await Promise.all(profile.disciples.map(async (disciple: any) => ({ ...disciple, photo: await signProfileMediaValue(supabase, disciple.photo) })));
+    hydrated.disciples = profile.disciples.map((disciple: any) => ({ ...disciple, photo: hydrate(disciple.photo) }));
   }
   return hydrated;
 }

@@ -66,6 +66,16 @@ export default function Auth({ lang, setLang, onAuthSuccess, passwordRecovery = 
       return;
     }
 
+    // Reuse a session that has already completed MFA. This avoids prompting
+    // again after a reload while preserving the challenge for fresh AAL1 logins.
+    const { data: assurance, error: assuranceError } =
+      await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (assuranceError) throw assuranceError;
+    if (assurance.currentLevel === "aal2") {
+      onAuthSuccess(authenticatedUser);
+      return;
+    }
+
     const { data, error } = await supabase.auth.mfa.listFactors();
     if (error) throw error;
 
