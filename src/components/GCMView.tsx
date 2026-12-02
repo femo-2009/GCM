@@ -6,6 +6,7 @@ import { User, Disciple, UserGroup } from '../types';
 import { supabase } from '../lib/supabase';
 import { useLoading } from '../lib/LoadingContext';
 import { uploadProfileMedia } from '../lib/profileMedia';
+import { mapProfileToUser } from '../lib/userMapper';
 
 interface GCMViewProps {
   lang: Language;
@@ -118,7 +119,7 @@ export default function GCMView({ lang, user, onUserUpdate }: GCMViewProps) {
       });
       if (!res.ok) throw new Error(t.profileMediaUploadFailed);
       const data: any = await res.json();
-      onUserUpdate(data.user);
+      onUserUpdate(mapProfileToUser(data.user));
     } catch (err: any) {
       console.error(err);
       alert(err.message || t.profileMediaUploadFailed);
@@ -172,7 +173,7 @@ export default function GCMView({ lang, user, onUserUpdate }: GCMViewProps) {
         }
         
         const data: any = await res.json();
-        onUserUpdate(data.user);
+        onUserUpdate(mapProfileToUser(data.user));
       } catch (err: any) {
         console.error('Failed to persist count:', err);
         // Revert optimistic update on error
@@ -216,7 +217,7 @@ export default function GCMView({ lang, user, onUserUpdate }: GCMViewProps) {
         }
         
         const data: any = await res.json();
-        onUserUpdate(data.user);
+        onUserUpdate(mapProfileToUser(data.user));
         setPlanFormOpen(false);
         setPlanPhoto('');
         alert(lang === 'ar' ? 'تم حفظ الخطة الشخصية بنجاح' : 'Personal plan saved successfully');
@@ -266,7 +267,7 @@ export default function GCMView({ lang, user, onUserUpdate }: GCMViewProps) {
         }
 
         const data: any = await res.json();
-        onUserUpdate(data.user);
+        onUserUpdate(mapProfileToUser(data.user));
         // Reset
         setDiscipleFormOpen(false);
         setEditingDisciple(null);
@@ -313,7 +314,7 @@ export default function GCMView({ lang, user, onUserUpdate }: GCMViewProps) {
         }
         
         const data: any = await res.json();
-        onUserUpdate(data.user);
+        onUserUpdate(mapProfileToUser(data.user));
         alert(lang === 'ar' ? 'تم حذف التلميذ بنجاح' : 'Disciple deleted successfully');
       } catch (err: any) {
         console.error(err);
@@ -389,7 +390,7 @@ export default function GCMView({ lang, user, onUserUpdate }: GCMViewProps) {
         }
 
         const data: any = await res.json();
-        onUserUpdate(data.user);
+        onUserUpdate(mapProfileToUser(data.user));
         // Reset
         setGroupFormOpen(false);
         setEditingGroup(null);
@@ -437,7 +438,7 @@ export default function GCMView({ lang, user, onUserUpdate }: GCMViewProps) {
         }
         
         const data: any = await res.json();
-        onUserUpdate(data.user);
+        onUserUpdate(mapProfileToUser(data.user));
         alert(lang === 'ar' ? 'تم حذف المجموعة بنجاح' : 'Group deleted successfully');
       } catch (err: any) {
         console.error(err);
